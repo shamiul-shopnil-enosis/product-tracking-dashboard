@@ -1,24 +1,24 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Put } from '@nestjs/common';
-import { AuthUser, CurrentUser, NoProfile, SuperAdminOnly } from '../common/decorators';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Put } from '@nestjs/common';
+import { AuthUser, CurrentUser, SuperAdminOnly } from '../common/decorators';
 import { Role } from '../common/roles';
-import { AccessDto, InviteUserDto, UpdateUserDto } from './users.dto';
+import { InviteUserDto, SetRoleDto, UpdateUserDto } from './users.dto';
 import { UsersService } from './users.service';
 
+/** People of the active profile (chosen by the profile guard from the header selection). */
 @Controller('users')
-@NoProfile()
 @SuperAdminOnly()
 export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Get()
-  list() {
-    return this.users.list();
+  list(@CurrentUser() me: AuthUser) {
+    return this.users.list(me.profileId!);
   }
 
-  /** Add a person. The response carries their one-time invite token, shown to the admin once. */
+  /** Add a person to this profile. A new person's one-time invite token is in the response, shown to the admin once. */
   @Post()
-  invite(@Body() dto: InviteUserDto) {
-    return this.users.invite(dto);
+  invite(@Body() dto: InviteUserDto, @CurrentUser() me: AuthUser) {
+    return this.users.invite(dto, me.profileId!);
   }
 
   /** A fresh invite (not yet accepted) or password-reset link; replaces any earlier link. */
@@ -27,10 +27,16 @@ export class UsersController {
     return this.users.issueLink(id);
   }
 
-  /** Which profiles a person may open, and their role in each. */
-  @Put(':id/access')
-  access(@Param('id') id: string, @Body() dto: AccessDto) {
-    return this.users.setAccess(id, dto);
+  /** The person's role in this profile, or super admin for all of them. */
+  @Put(':id/role')
+  role(@Param('id') id: string, @Body() dto: SetRoleDto, @CurrentUser() me: AuthUser) {
+    return this.users.setRole(id, me.profileId!, dto, me.id);
+  }
+
+  /** Take away this profile only; the account stays. */
+  @Delete(':id/membership')
+  remove(@Param('id') id: string, @CurrentUser() me: AuthUser) {
+    return this.users.removeFromProfile(id, me.profileId!);
   }
 
   @Patch(':id')

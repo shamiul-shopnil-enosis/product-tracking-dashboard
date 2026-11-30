@@ -1683,12 +1683,18 @@ html[data-effects="full"][data-theme="dark"] .seg button[aria-pressed="true"]:ho
 .profile-item:hover, .profile-item:focus-visible { background: var(--surface-2); }
 .profile-item[aria-checked="true"] { background: color-mix(in srgb, var(--s1) 14%, transparent); }
 .profile-item > .icon:last-child { margin-left: auto; color: var(--s1); }
-.profile-manage { display: block; padding: 8px 10px; font-size: 13px; color: var(--ink-2); border-top: 1px solid var(--border); margin-top: 4px; text-decoration: none; }
-.profile-manage:hover { color: var(--ink); }
-@media (max-width: 760px) { .profile-switch, .profile-name { display: none; } }
+.profile-add { width: calc(100% - 12px); margin: -4px 6px 10px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 9px; font-size: 13px; color: var(--ink-2); background: none; border: 1px dashed var(--border); box-shadow: none; }
+.profile-add:hover { color: var(--ink); border-color: var(--s1); }
+/* Narrow screens: the profile row sits under the logo. It is the only place to switch or add a profile, so it is never hidden. */
+@media (max-width: 860px) {
+  .profile-area, .profile-name { order: 3; width: 100%; }
+  .profile-area { display: flex; align-items: center; gap: 8px; padding: 4px 0 6px; }
+  .profile-area .profile-switch { flex: 1; min-width: 0; padding: 0; }
+  .profile-area .profile-menu { left: 0; right: 0; top: calc(100% + 4px); }
+  .profile-area .profile-add { width: auto; flex: none; margin: 0; }
+  .profile-name { padding: 4px; }
+}
 
-.profile-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0 14px; }
-.profile-bar .seg { flex-wrap: wrap; }
 .profile-card { padding: 0; overflow: visible; }
 .profile-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 18px 0; }
 .profile-card-head h2 { margin: 0; }
@@ -1700,5 +1706,8 @@ html[data-effects="full"][data-theme="dark"] .seg button[aria-pressed="true"]:ho
 .profile-panel { padding: 16px 18px 18px; display: grid; gap: 18px; }
 .profile-panel .sect { display: grid; gap: 8px; }
 .profile-panel .sect + .sect { padding-top: 16px; border-top: 1px solid var(--border); }
-.access-row { display: grid; grid-template-columns: auto minmax(0, 1fr) 130px; gap: 10px; align-items: center; padding: 6px 0; }
-.access-row label { margin: 0; }
+.head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.head-row h1 { margin: 0; }
+.stack { display: grid; gap: 12px; }
+.stack p { margin: 0; }
+.remove-here { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }

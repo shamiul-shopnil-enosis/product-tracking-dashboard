@@ -12,7 +12,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { isValidObjectId, Model } from 'mongoose';
 import { Role } from '../common/roles';
-import { AccessDto, CreateUserInput, InviteUserDto, MIN_PASSWORD_LENGTH, UpdateUserDto } from './users.dto';
+import { CreateUserInput, InviteUserDto, MIN_PASSWORD_LENGTH, SetRoleDto, UpdateUserDto } from './users.dto';
 import { LinkPurpose, User, UserDocument } from './user.schema';
 
 export const LINK_TTL_MS = 72 * 60 * 60 * 1000;
@@ -94,8 +94,9 @@ export class UsersService implements OnModuleInit {
     return this.model.findById(id);
   }
 
-  async list() {
-    const users = await this.model.find().sort({ createdAt: 1 });
+  /** The people who can open one profile: its members, and every super admin. */
+  async list(profileId: string) {
+    const users = await this.model.find({ $or: [{ superAdmin: true }, { 'memberships.profileId': profileId }] }).sort({ createdAt: 1 });
     const now = new Date();
     return users.map((u) => toAdmin(u, now));
   }
@@ -123,13 +124,30 @@ export class UsersService implements OnModuleInit {
     return toPublic(user);
   }
 
-  /** Add a person with no password; the returned token goes into their one-time invite link. */
-  async invite(dto: InviteUserDto) {
-    const user = await this.insert({
-      name: dto.name, email: dto.email, role: dto.role, superAdmin: dto.superAdmin === true,
-      memberships: [...new Set(dto.profileIds ?? [])].map((profileId) => ({ profileId, role: dto.role })),
-    });
-    return this.issueLink(user.id);
+  /**
+   * Add a person to one profile. A new person gets a one-time invite link, as does an invited one with no working link.
+   * Someone who already signs in, or holds a working invite, keeps it, so no link is made.
+   */
+  async invite(dto: InviteUserDto, profileId: string): Promise<{ user: AdminUser; token?: string; purpose?: LinkPurpose }> {
+    const membership = { profileId, role: dto.role };
+    const found = await this.findByEmail(dto.email);
+    if (!found) {
+      const created = await this.insert({
+        name: dto.name, email: dto.email, role: dto.role, superAdmin: dto.superAdmin === true, memberships: [membership],
+      });
+      return this.issueLink(created.id);
+    }
+    if (found.superAdmin || found.memberships?.some((m) => m.profileId === profileId)) {
+      throw new ConflictException('This person is already in this profile. Change their role in the list.');
+    }
+    found.memberships = [...(found.memberships ?? []), membership];
+    if (dto.superAdmin) found.superAdmin = true;
+    found.markModified('memberships');
+    await found.save();
+    const added = toAdmin(found);
+    // A new link replaces the old one, so make one only when there is no working link: the one already sent must keep working.
+    if (added.status === 'invited' && (!added.link || added.link.expired)) return this.issueLink(found.id);
+    return { user: added };
   }
 
   /**
@@ -199,16 +217,29 @@ export class UsersService implements OnModuleInit {
     return toAdmin(user);
   }
 
-  /** Replace the list of profiles a person may open, and their role in each. */
-  async setAccess(id: string, dto: AccessDto) {
+  /** Set what a person is in one profile. Super admin is the exception: it covers every profile. */
+  async setRole(id: string, profileId: string, dto: SetRoleDto, actingId: string) {
     const user = await this.findById(id);
     if (!user) throw new NotFoundException('User not found');
-    const seen = new Set<string>();
-    for (const m of dto.memberships) {
-      if (seen.has(m.profileId)) throw new BadRequestException('A profile is listed twice');
-      seen.add(m.profileId);
-    }
-    user.memberships = dto.memberships.map((m) => ({ profileId: m.profileId, role: m.role }));
+    const superAdmin = dto.superAdmin === true;
+    if (id === actingId && user.superAdmin && !superAdmin) throw new BadRequestException('You cannot demote your own account');
+    user.superAdmin = superAdmin;
+    const memberships = (user.memberships ?? []).map((m) => ({ profileId: m.profileId, role: m.role }));
+    const here = memberships.find((m) => m.profileId === profileId);
+    if (here) here.role = dto.role;
+    else memberships.push({ profileId, role: dto.role });
+    user.memberships = memberships;
+    user.markModified('memberships');
+    await user.save();
+    return toAdmin(user);
+  }
+
+  /** Take away one profile. The account and its other profiles stay. */
+  async removeFromProfile(id: string, profileId: string) {
+    const user = await this.findById(id);
+    if (!user) throw new NotFoundException('User not found');
+    if (user.superAdmin) throw new BadRequestException('A super admin is in every profile. Change their role first.');
+    user.memberships = (user.memberships ?? []).filter((m) => m.profileId !== profileId).map((m) => ({ profileId: m.profileId, role: m.role }));
     user.markModified('memberships');
     await user.save();
     return toAdmin(user);

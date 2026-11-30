@@ -8,8 +8,18 @@ import { Modal } from '@/components/Modal';
 import { api, type AdminUser, type LinkResult, type Role } from '@/lib/api';
 import { fmtDate, fmtDateTime } from '@/lib/date';
 
-const ROLES: Role[] = ['viewer', 'editor', 'admin'];
-type ProfileRow = { id: string; name: string; isDefault: boolean };
+/** Super admin is chosen like a role, but it covers every profile. */
+type Choice = Role | 'superadmin';
+const CHOICES: { value: Choice; label: string }[] = [
+  { value: 'viewer', label: 'Viewer' },
+  { value: 'editor', label: 'Editor' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'superadmin', label: 'Super admin (all profiles)' },
+];
+const labelOf = (c: Choice) => CHOICES.find((x) => x.value === c)!.label;
+const toBody = (c: Choice) => (c === 'superadmin' ? { role: 'admin' as Role, superAdmin: true } : { role: c, superAdmin: false });
+type AddResult = { user: AdminUser; token?: string; purpose?: 'invite' | 'reset' };
+const NEW_PERSON = { name: '', email: '', choice: 'viewer' as Choice };
 
 type Shown = { name: string; purpose: 'invite' | 'reset'; url: string; expiresAt: string };
 
@@ -30,18 +40,18 @@ export default function UsersPage() {
   const [error, setError] = useState('');
   const [shown, setShown] = useState<Shown | null>(null);
   const [copied, setCopied] = useState(false);
-  const [form, setForm] = useState({ name: '', email: '', role: 'viewer' as Role, superAdmin: false });
-  const [profiles, setProfiles] = useState<ProfileRow[]>([]);
-  const [pick, setPick] = useState<string[]>([]);
+  const [form, setForm] = useState(NEW_PERSON);
+  const [added, setAdded] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState('');
+  const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<AdminUser | null>(null);
-  const [draft, setDraft] = useState<Record<string, Role | ''>>({});
-  const [draftSuper, setDraftSuper] = useState(false);
+  const [draft, setDraft] = useState<Choice>('viewer');
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [u, p] = await Promise.all([api<AdminUser[]>('/users'), api<ProfileRow[]>('/profiles/all')]);
-      setUsers(u); setProfiles(p);
-      setPick((cur) => (cur.length ? cur : p.filter((x) => x.id === me?.activeProfileId).map((x) => x.id)));
+      setUsers(await api<AdminUser[]>('/users'));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load users');
     }
@@ -72,33 +82,46 @@ export default function UsersPage() {
     });
   };
 
-  async function invite(e: FormEvent) {
+  const profileName = me?.profiles?.find((p) => p.id === me.activeProfileId)?.name ?? 'this profile';
+  const choiceOf = (u: AdminUser): Choice => (u.superAdmin ? 'superadmin' : u.memberships?.find((m) => m.profileId === me?.activeProfileId)?.role ?? 'viewer');
+
+  const closeAdd = () => { setAdding(false); setForm(NEW_PERSON); setAddError(''); };
+
+  // A refusal stays inside the pop-up with what was typed; the result (link or note) shows on the page.
+  async function add(e: FormEvent) {
     e.preventDefault();
-    await run(async () => {
-      show(await api<LinkResult>('/users', { method: 'POST', body: { ...form, profileIds: pick } }));
-      setForm({ name: '', email: '', role: 'viewer', superAdmin: false });
-    });
+    setBusy(true); setAddError(''); setError(''); setAdded(''); setShown(null);
+    try {
+      const r = await api<AddResult>('/users', { method: 'POST', body: { name: form.name, email: form.email, ...toBody(form.choice) } });
+      if (r.token && r.purpose) show({ user: r.user, token: r.token, purpose: r.purpose });
+      else {
+        const next = r.user.status === 'deactivated' ? 'The account is deactivated: activate it so they can sign in.'
+          : r.user.status === 'invited' ? 'The invite link already sent to them still works and now opens this profile too. If it is lost, use New invite link.'
+          : 'They sign in with the password they already have.';
+        setAdded(`${r.user.name} (${r.user.email}) already had an account and is now in ${profileName}. ${next}`);
+      }
+      closeAdd();
+      await load();
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Could not add this person');
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function openAccess(u: AdminUser) {
-    const d: Record<string, Role | ''> = {};
-    for (const p of profiles) d[p.id] = u.memberships?.find((m) => m.profileId === p.id)?.role ?? '';
-    setDraft(d); setDraftSuper(u.superAdmin === true); setEditing(u);
+  function openRole(u: AdminUser) {
+    setDraft(choiceOf(u)); setConfirmRemove(false); setEditing(u);
   }
-  async function saveAccess() {
+  async function saveRole() {
     if (!editing) return;
-    const memberships = profiles.filter((p) => draft[p.id]).map((p) => ({ profileId: p.id, role: draft[p.id] as Role }));
-    await run(async () => {
-      await api(`/users/${editing.id}/access`, { method: 'PUT', body: { memberships } });
-      if (draftSuper !== (editing.superAdmin === true)) await api(`/users/${editing.id}`, { method: 'PATCH', body: { superAdmin: draftSuper } });
-    });
+    await run(() => api(`/users/${editing.id}/role`, { method: 'PUT', body: toBody(draft) }));
     setEditing(null);
   }
-  const accessText = (u: AdminUser) => {
-    if (u.superAdmin) return 'All profiles (super admin)';
-    const parts = (u.memberships ?? []).map((m) => { const p = profiles.find((x) => x.id === m.profileId); return p ? `${p.name} (${m.role})` : null; }).filter(Boolean);
-    return parts.length ? parts.join(', ') : 'No profile yet';
-  };
+  async function removeFromProfile() {
+    if (!editing) return;
+    await run(() => api(`/users/${editing.id}/membership`, { method: 'DELETE' }));
+    setEditing(null);
+  }
 
   async function copy() {
     if (!shown) return;
@@ -115,9 +138,14 @@ export default function UsersPage() {
 
   return (
     <>
-      <h1>Users</h1>
-      <Hint>Who can sign in, and which profiles each person may open. In each profile a person is a <b>Viewer</b> (can only look), an <b>Editor</b> (can also add findings, notes and chart markers) or an <b>Admin</b> (can also manage that profile&apos;s data sources). A <b>super admin</b> opens every profile as admin and is the only one who can create profiles, save keys and manage users. You never set anyone&apos;s password: add them, then send them a one-time link so they choose their own. Deactivate a person instead of deleting them to keep their history.</Hint>
+      <div className="head-row">
+        <h1>Users</h1>
+        <button type="button" className="primary" onClick={() => setAdding(true)}><Icon name="plus" size={14} />Add person</button>
+      </div>
+      <p className="muted">People who can open <b>{profileName}</b>. To manage another profile, switch to it at the top of the sidebar.</p>
+      <Hint>In a profile, a person is a <b>Viewer</b> (can only look), an <b>Editor</b> (can also add findings, notes and chart markers) or an <b>Admin</b> (can also manage that profile&apos;s data sources). A <b>super admin</b> is an admin in every profile, shows in every profile&apos;s list, and is the only one who can create profiles, save keys and manage users. You never set anyone&apos;s password: add them, then send them a one-time link so they choose their own. <b>Remove</b> takes away only this profile. <b>Deactivate</b> stops the person signing in at all, and keeps their history.</Hint>
       {error && <p className="error" role="alert">{error}</p>}
+      {added && <p className="success" role="status"><Icon name="check" size={16} /> {added}</p>}
 
       {shown && (
         <div className="card link-card" role="status">
@@ -134,36 +162,8 @@ export default function UsersPage() {
         </div>
       )}
 
-      <form className="card" onSubmit={invite}>
-        <strong>Add a person</strong>
-        <p className="muted">Enter who they are and what they may do. You get a one-time link to send them; they choose their own password.</p>
-        <div className="form-grid">
-          <label className="field"><span>Name</span>
-            <input type="text" placeholder="Full name" required autoComplete="off" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </label>
-          <label className="field"><span>Email</span>
-            <input type="email" placeholder="name@company.com" required autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-          </label>
-          <label className="field"><span>Role in those profiles</span>
-            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
-              {ROLES.map((r) => <option key={r}>{r}</option>)}
-            </select>
-          </label>
-          <button className="primary"><Icon name="link" size={14} />Create invite link</button>
-        </div>
-        <fieldset className="field" style={{ border: 0, padding: 0, margin: '8px 0 0' }}>
-          <legend className="muted">Can open</legend>
-          <div className="row">
-            {profiles.map((p) => (
-              <label key={p.id} style={{ margin: 0 }}><input type="checkbox" checked={pick.includes(p.id)} onChange={(e) => setPick(e.target.checked ? [...pick, p.id] : pick.filter((x) => x !== p.id))} /> {p.name}</label>
-            ))}
-            <label style={{ margin: 0 }}><input type="checkbox" checked={form.superAdmin} onChange={(e) => setForm({ ...form, superAdmin: e.target.checked })} /> Super admin</label>
-          </div>
-        </fieldset>
-      </form>
-
       <div className="table-scroll"><table>
-        <thead><tr><th>Name</th><th>Email</th><th>Access</th><th>Status</th><th>Last sign-in</th><th /></tr></thead>
+        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th /></tr></thead>
         <tbody>
           {users.map((u) => {
             const self = u.id === me.id;
@@ -172,12 +172,12 @@ export default function UsersPage() {
               <tr key={u.id}>
                 <td>{u.name}{self && <span className="muted"> (you)</span>}</td>
                 <td>{u.email}</td>
-                <td>{accessText(u)} <button type="button" className="link" onClick={() => openAccess(u)}>Edit access</button></td>
+                <td>{labelOf(choiceOf(u))} {!self && <button type="button" className="link" onClick={() => openRole(u)}>Change</button>}</td>
                 <td><span className={`status ${st.tone}`}>{st.label}</span>{st.note && <span className="muted status-note">{st.note}</span>}</td>
                 <td className="muted">{u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : 'Never'}</td>
                 <td>
                   <div className="row">
-                    <button disabled={self} onClick={() => run(() => api(`/users/${u.id}`, { method: 'PATCH', body: { active: u.status === 'deactivated' } }))}>
+                    <button disabled={self} title="Applies to every profile" onClick={() => run(() => api(`/users/${u.id}`, { method: 'PATCH', body: { active: u.status === 'deactivated' } }))}>
                       {u.status === 'deactivated' ? 'Activate' : 'Deactivate'}
                     </button>
                     {u.status !== 'deactivated' && (
@@ -192,19 +192,46 @@ export default function UsersPage() {
           })}
         </tbody>
       </table></div>
-      <Modal open={!!editing} onClose={() => setEditing(null)} title={editing ? `Access for ${editing.name}` : 'Access'}>
-        <p className="muted">Tick the profiles this person may open and choose their role in each.</p>
-        {profiles.map((p) => (
-          <div className="access-row" key={p.id}>
-            <input type="checkbox" id={`acc-${p.id}`} checked={!!draft[p.id]} onChange={(e) => setDraft({ ...draft, [p.id]: e.target.checked ? 'viewer' : '' })} />
-            <label htmlFor={`acc-${p.id}`}>{p.name}</label>
-            <select aria-label={`Role in ${p.name}`} disabled={!draft[p.id]} value={draft[p.id] || 'viewer'} onChange={(e) => setDraft({ ...draft, [p.id]: e.target.value as Role })}>
-              {ROLES.map((r) => <option key={r}>{r}</option>)}
+      <Modal open={adding} onClose={closeAdd} title="Add person">
+        <form className="stack" onSubmit={add}>
+          <p className="muted">They are added to <b>{profileName}</b>. Someone new gets a one-time link for you to send; they choose their own password.</p>
+          <label className="field"><span>Name</span>
+            <input type="text" data-autofocus placeholder="Full name" required autoComplete="off" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <label className="field"><span>Email</span>
+            <input type="email" placeholder="name@company.com" required autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          </label>
+          <label className="field"><span>Role</span>
+            <select value={form.choice} onChange={(e) => setForm({ ...form, choice: e.target.value as Choice })}>
+              {CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
             </select>
+          </label>
+          {form.choice === 'superadmin' && <p className="muted">A super admin is an admin in every profile and can manage profiles, keys and users.</p>}
+          {addError && <p className="error" role="alert">{addError}</p>}
+          <p className="row">
+            <button className="primary" disabled={busy}><Icon name="plus" size={14} />Add person</button>
+            <button type="button" onClick={closeAdd}>Cancel</button>
+          </p>
+        </form>
+      </Modal>
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={editing ? `Role for ${editing.name}` : 'Role'}>
+        <label className="field"><span>Role in {profileName}</span>
+          <select value={draft} onChange={(e) => setDraft(e.target.value as Choice)}>
+            {CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          </select>
+        </label>
+        {editing?.superAdmin && draft !== 'superadmin' && (
+          <p className="muted">They stop being a super admin. They keep this role here, plus any other profile they were added to separately.</p>
+        )}
+        {!editing?.superAdmin && draft === 'superadmin' && <p className="muted">They become an admin in every profile and can manage profiles, keys and users.</p>}
+        <p className="row" style={{ marginTop: 14 }}><button className="primary" onClick={() => void saveRole()}>Save role</button><button onClick={() => setEditing(null)}>Cancel</button></p>
+        {editing && !editing.superAdmin && (
+          <div className="remove-here">
+            {!confirmRemove
+              ? <button type="button" onClick={() => setConfirmRemove(true)}>Remove from {profileName}</button>
+              : <div className="row"><span>{editing.name} will no longer open {profileName}.</span><button type="button" className="primary" onClick={() => void removeFromProfile()}>Yes, remove</button><button type="button" onClick={() => setConfirmRemove(false)}>Keep</button></div>}
           </div>
-        ))}
-        <label style={{ marginTop: 10 }}><input type="checkbox" checked={draftSuper} disabled={editing?.id === me?.id} onChange={(e) => setDraftSuper(e.target.checked)} /> Super admin (opens every profile, manages profiles, keys and users)</label>
-        <p className="row" style={{ marginTop: 14 }}><button className="primary" onClick={() => void saveAccess()}>Save access</button><button onClick={() => setEditing(null)}>Cancel</button></p>
+        )}
       </Modal>
     </>
   );

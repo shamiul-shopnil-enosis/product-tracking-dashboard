@@ -24,8 +24,6 @@ type Tab = 'site' | 'clarity' | 'ga4' | 'pagespeed';
 export function ConnectionSettings() {
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>('site');
-  const [adding, setAdding] = useState(false);
-  const [newName, setNewName] = useState('');
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [view, setView] = useState<View | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -72,17 +70,6 @@ export function ConnectionSettings() {
   const profiles = user?.profiles ?? [];
   const active = profiles.find((p) => p.id === user?.activeProfileId);
 
-  async function createProfile(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true); setNote(null);
-    try {
-      const p = await api<{ id: string }>('/profiles', { method: 'POST', body: { name: newName } });
-      switchProfile(p.id);
-    } catch (err) {
-      setNote({ ok: false, text: err instanceof Error ? err.message : 'Could not create the profile' });
-      setBusy(false);
-    }
-  }
   async function archiveProfile() {
     if (!active) return;
     setBusy(true); setNote(null);
@@ -107,22 +94,9 @@ export function ConnectionSettings() {
   const submit = (fn: () => void) => (e: FormEvent) => { e.preventDefault(); fn(); };
 
   return (
-    <section aria-label="Profiles">
-      <h2>Profiles</h2>
-      <Hint>A profile is one site or product with its own Clarity, Google Analytics and PageSpeed connections, its own data, findings and pages. Pick a profile to work on it; everything in the app follows. Keys you save are stored encrypted and can be replaced but never read back. People only see the profiles you give them access to, under Users.</Hint>
-      <div className="profile-bar" role="group" aria-label="Choose a profile">
-        <div className="seg">
-          {profiles.map((p) => <button key={p.id} type="button" aria-pressed={p.id === active?.id} onClick={() => p.id !== active?.id && switchProfile(p.id)}>{p.name}</button>)}
-        </div>
-        {!adding && <button type="button" onClick={() => setAdding(true)}><Icon name="plus" size={14} />New profile</button>}
-        {adding && (
-          <form className="row" onSubmit={createProfile}>
-            <input type="text" required maxLength={80} placeholder="Name, for example Geeky Ends" value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus aria-label="New profile name" />
-            <button className="primary" disabled={busy || !newName.trim()}>Create</button>
-            <button type="button" onClick={() => { setAdding(false); setNewName(''); }}>Cancel</button>
-          </form>
-        )}
-      </div>
+    <section aria-label="Connections">
+      <h2>Connections</h2>
+      <Hint>These connect only the profile chosen at the top of the sidebar: its own Clarity, Google Analytics and PageSpeed keys, data, findings and pages. To work on another site, switch profile there. Keys you save are stored encrypted and can be replaced but never read back. People only see the profiles they are added to, under Users.</Hint>
       {note && <p className={note.ok ? 'success' : 'error'} role={note.ok ? 'status' : 'alert'}>{note.ok && <Icon name="check" size={16} />} {note.text}</p>}
 
       <div className="card profile-card">
