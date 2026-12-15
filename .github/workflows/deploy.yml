@@ -1,0 +1,64 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running one instead of cancelling it mid-build.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  # Permanent folder on the host, outside the checkout (which is wiped on every run).
+  # Holds .env, docker-compose.override.yml, secrets/ and backups/.
+  CONFIG_DIR: /home/scraper/ptd-config
+  # Fixed project name, so the Docker volumes do not depend on the checkout path.
+  COMPOSE_PROJECT_NAME: product-tracking-dashboard
+  # Host port of the web app (set in docker-compose.override.yml).
+  WEB_PORT: 3100
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, ptd]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check host setup
+        run: |
+          for f in .env docker-compose.override.yml; do
+            [ -f "$CONFIG_DIR/$f" ] || { echo "::error::Missing $CONFIG_DIR/$f"; exit 1; }
+          done
+          grep -qx "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME" "$CONFIG_DIR/.env" || {
+            echo "::error::$CONFIG_DIR/.env must contain COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME (backup.sh and restore-mongo.sh need it)"; exit 1; }
+          # Refuse to start on an empty database: restore the data first (see RUNBOOK.md).
+          docker volume inspect "${COMPOSE_PROJECT_NAME}_mongo_data" >/dev/null 2>&1 || {
+            echo "::error::Volume ${COMPOSE_PROJECT_NAME}_mongo_data not found. Restore the database before the first deploy."; exit 1; }
+
+      - name: Add host-only config
+        run: |
+          cp "$CONFIG_DIR/.env" .env
+          cp "$CONFIG_DIR/docker-compose.override.yml" docker-compose.override.yml
+          mkdir -p "$CONFIG_DIR/backups"
+          ln -sfn "$CONFIG_DIR/backups" backups
+
+      - name: Build and start
+        run: docker compose up -d --build
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:$WEB_PORT/api/health" | grep -q '"db":"up"'; then
+              echo "Healthy"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Not healthy after 150 seconds"
+          docker compose ps
+          docker compose logs --tail=100 api web
+          exit 1
+
+      - name: Remove unused images
+        if: always()
+        run: docker image prune -f
